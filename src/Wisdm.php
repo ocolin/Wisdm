@@ -21,7 +21,7 @@ class Wisdm
      */
     public function __construct(
         ?Config $config = null,
-        ?HTTP $http = null
+          ?HTTP $http = null
     )
     {
         $config     = $config ?? new Config();
@@ -47,6 +47,28 @@ class Wisdm
 
 
 
+/* SEVERAL GET REQUESTS AT ONCE
+----------------------------------------------------------------------------- */
+
+    /**
+     * Send several GET requests concurrently. Every key comes back with either
+     * a Response or an HttpException, and one failure never hides the others.
+     * An HttpException means no usable reply; a Response can still be a 404 or
+     * 500, so check both. See HTTP::getMany() for the reasoning.
+     *
+     * @param array<string|int, array{
+     *     endpoint: string,
+     *     query?: array<string, string|int|float|bool>
+     * }> $requests
+     * @return array<string|int, Response|HttpException> Same keys and order.
+     */
+    public function getMany( array $requests ) : array
+    {
+        return $this->http->getMany( requests: $requests );
+    }
+
+
+
 /* POST (CREATE) REQUEST
 ----------------------------------------------------------------------------- */
 
@@ -59,7 +81,7 @@ class Wisdm
      * @throws GuzzleException|HttpException
      */
     public function post(
-              string $endpoint,
+        string $endpoint,
         array|object $query = [],
         array|object $body = []
     ) : Response
@@ -86,7 +108,7 @@ class Wisdm
      * @throws GuzzleException|HttpException
      */
     public function patch(
-              string $endpoint,
+        string $endpoint,
         array|object $query = [],
         array|object $body = []
     ) : Response
@@ -135,8 +157,8 @@ class Wisdm
      * @throws GuzzleException|HttpException
      */
     public function request(
-              string $endpoint,
-              string $method,
+        string $endpoint,
+        string $method,
         array|object $query = [],
         array|object $body = []
     ) : Response
@@ -149,6 +171,8 @@ class Wisdm
         );
     }
 
+
+
 /* UPLOAD FILES
 ----------------------------------------------------------------------------- */
 
@@ -160,8 +184,8 @@ class Wisdm
      * @throws HttpException|GuzzleException
      */
     public function upload(
-              string $endpoint,
-              string $filePath,
+        string $endpoint,
+        string $filePath,
         array|object $params = []
     ) : Response
     {

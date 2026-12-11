@@ -3,3 +3,11 @@ parameters:
     level: 8
     paths:
         - src
+    ignoreErrors:
+            -
+                identifier: argument.type
+                path: src/HTTP.php
+                message: '#^Parameter \#1 \$config of class GuzzleHttp\\Client constructor expects#'
+                # Only reported on Guzzle 8, which types the option shape. The
+                # package supports Guzzle 7 as well, where there is nothing to match.
+                reportUnmatched: false
