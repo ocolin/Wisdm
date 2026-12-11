@@ -79,7 +79,7 @@ class HTTP
      * @param array<string, string|int|float|bool> $query HTTP query and path parameters.
      * @param array<string, mixed> $body HTTP POST body parameters.
      * @return Response Client response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function request(
         string $path,
@@ -102,7 +102,7 @@ class HTTP
         if( !empty( $body ))  { $options['json']  = $body;  }
 
         return self::buildResponse(
-            response: $this->client->request(
+            response: $this->send(
                 method: $method,
                 uri: $path,
                 options: $options,
@@ -205,7 +205,7 @@ class HTTP
      * @param string $filePath Path to upload file.
      * @param array<string, mixed> $params POST body parameters.
      * @return Response Client response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function upload(
         string $path,
@@ -214,11 +214,7 @@ class HTTP
     ): Response
     {
         // Checked before fopen() because fopen() reports a missing file as a
-        // PHP warning as well as returning false, and a library should not
-        // emit warnings for something it already reports as an exception.
-        // is_file() also rejects directories, which fopen() can open on some
-        // platforms and then fail to read from. The false check below stays
-        // for the rare case where the file disappears after this check.
+        // PHP warning as well as returning false.
         if( !is_file( $filePath ) || !is_readable( $filePath )) {
             throw new HttpException( message: "Cannot open file: {$filePath}" );
         }
@@ -228,9 +224,10 @@ class HTTP
             throw new HttpException( message: "Cannot open file: {$filePath}" );
         }
 
-        // finally, not a plain fclose() after the request: a bad param throws
-        // before the request is sent, and Guzzle may already have closed the
-        // stream it wrapped around this resource, so the close is guarded.
+        // finally, not a plain fclose() after the request: a bad param or a
+        // failed send throws before the line after the request would run, and
+        // Guzzle may already have closed the stream it wrapped, so the close
+        // is guarded.
         try
         {
             $multi = [[
@@ -249,15 +246,54 @@ class HTTP
                 $multi[] = [ 'name' => $name, 'contents' => (string)$value ];
             }
 
-            return self::buildResponse( $this->client->request(
-                method: 'POST',
-                uri: $path,
+            return self::buildResponse( $this->send(
+                 method: 'POST',
+                    uri: $path,
                 options: [ 'multipart' => $multi ]
             ));
         }
         finally
         {
             if( is_resource( $resource )) { fclose( $resource ); }
+        }
+    }
+
+
+
+/* SEND ONE REQUEST, REPORTING TRANSPORT FAILURES SAFELY
+----------------------------------------------------------------------------- */
+
+    /**
+     * Every single request goes through here so transport failures (timeouts,
+     * refused connections) are reported the same safe way by every method.
+     * Guzzle's own message contains the full request URL, and the exception
+     * holds the request object, whose headers include X-API-Key. Neither is
+     * exposed unless Config::$includePrevious is on.
+     *
+     * HTTP error statuses never reach the catch, because http_errors is off:
+     * a 404 or 500 comes back as an ordinary reply.
+     *
+     * @param array<string, mixed> $options
+     * @throws HttpException
+     */
+    private function send(
+        string $method,
+        string $uri,
+        array $options
+    ) : ResponseInterface
+    {
+        try {
+            return $this->client->request(
+                 method: $method,
+                    uri: $uri,
+                options: $options,
+            );
+        }
+        catch( GuzzleException $e ) {
+            throw self::buildFailure(
+                reason:          $e,
+                includePrevious: $this->config->includePrevious
+            );
         }
     }
 
@@ -305,18 +341,28 @@ class HTTP
     private static function buildResponse( ResponseInterface $response ): Response
     {
         $contentType = $response->getHeaderLine( 'Content-Type' );
-        if( str_contains( haystack: $contentType, needle: 'application/json' )) {
-            $body = json_decode( json: $response->getBody()->getContents());
+        $raw         = $response->getBody()->getContents();
 
-            if ( json_last_error() !== JSON_ERROR_NONE ) {
-                throw new HttpException(
-                    message: 'Failed to decode JSON response: ' . json_last_error_msg()
-                );
+        if( str_contains( haystack: $contentType, needle: 'application/json' ))
+        {
+            // An empty body is legitimate (a 204 from a DELETE, for example)
+            // even when the server still labels it JSON, and json_decode()
+            // reports an empty string as a syntax error. Empty means "no
+            // content", which is null, not a decode failure.
+            if( trim( $raw ) === '' ) { $body = null; }
+            else
+            {
+                $body = json_decode( json: $raw );
+
+                if( json_last_error() !== JSON_ERROR_NONE ) {
+                    throw new HttpException(
+                        message: 'Failed to decode JSON response: '
+                        . json_last_error_msg()
+                    );
+                }
             }
         }
-        else {  $body = $response->getBody()->getContents(); }
-
-
+        else { $body = $raw; }
 
         return new Response(
             status:        $response->getStatusCode(),
@@ -361,7 +407,8 @@ class HTTP
      * @param mixed $reason Why the promise was rejected, normally a Guzzle
      *   exception.
      * @param bool $includePrevious Chain the original exception. Its message
-     *   holds the full request URL, so this stays off unless Config allows it.
+     *   holds the full request URL, and the request's headers, including X-API-Keym
+     *   so this stays off unless Config allows it.
      * @return HttpException Message names only the failure type, never the URL.
      */
     private static function buildFailure(
