@@ -25,8 +25,8 @@ readonly class Config
     public array $options;
 
     /**
-     * @var bool Whether failed getMany() requests keep the original Guzzle
-     *   exception as their previous exception.
+     * @var bool Whether a failed request keeps the original Guzzle exception
+     *   as the previous exception of the HttpException.
      */
     public bool $includePrevious;
 
@@ -34,14 +34,15 @@ readonly class Config
      * @param string|null $host
      * @param string|null $token
      * @param array<string, mixed> $options
-     * @param bool $includePrevious Attach the original Guzzle exception to
-     *   getMany() failures. Off by default because that exception's message
-     *   holds the full request URL, including customer coordinates, and
-     *   anything that logs the whole exception chain would write it out.
-     *   Turn it on only for a client whose exceptions stay somewhere trusted.
-     *   Deliberately not read from the environment, so it can only change
-     *   in the code that builds the client.
-     * @throws ConfigException
+     * @param bool $includePrevious Attach the original Guzzle exception to the
+     *  HttpException of any failed request. Off by default because that
+     *  exception's message holds the full request URL, including customer
+     *  coordinates, and it holds the request object, whose headers include
+     *  the API token. Anything that logs, dumps or serializes the exception
+     *  chain can write both out. Turn it on only for a client whose
+     *  exceptions stay somewhere trusted. Deliberately not read from the
+     *  environment, so it can only change in the code that builds the client.
+ * @throws ConfigException
      */
     public function __construct(
         ?string $host            = null,

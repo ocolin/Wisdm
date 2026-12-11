@@ -729,9 +729,76 @@ class WisdmTest extends TestCase
         $this->assertSame( $result, $wisdm->getMany( $requests ));
     }
 
+    public function test_request_transport_failure_is_a_safe_http_exception() : void
+    {
+        $http = $this->throwingHttp( $this->connectError() );
 
-    /* HELPERS
-    ----------------------------------------------------------------------------- */
+        $e = $this->failureOf( fn() => $http->request( path: '/test' ));
+
+        $this->assertStringNotContainsString( 'lat=', $e->getMessage() );
+        $this->assertStringNotContainsString( 'fake.host.com', $e->getMessage() );
+        $this->assertNull( $e->getPrevious() );
+    }
+
+    public function test_request_transport_failure_chains_original_when_enabled() : void
+    {
+        $http = $this->throwingHttp( $this->connectError(), includePrevious: true );
+
+        $e = $this->failureOf( fn() => $http->request( path: '/test' ));
+
+        $this->assertInstanceOf( ConnectException::class, $e->getPrevious() );
+    }
+
+    public function test_upload_transport_failure_is_a_safe_http_exception() : void
+    {
+        $http = $this->throwingHttp( $this->connectError() );
+        $tmp  = $this->createTempFile();
+
+        $e = $this->failureOf(
+            fn() => $http->upload( path: '/accounts/logo', filePath: $tmp )
+        );
+
+        $this->assertStringNotContainsString( 'fake.host.com', $e->getMessage() );
+        $this->assertNull( $e->getPrevious() );
+    }
+
+    public function test_request_does_not_swallow_non_guzzle_errors() : void
+    {
+        // Only transport failures are translated. A programming error such
+        // as a LogicException must still surface as itself.
+        $http = $this->throwingHttp( new \LogicException( 'bug' ));
+
+        $this->expectException( \LogicException::class );
+        $http->request( path: '/test' );
+    }
+
+    public function test_request_empty_json_body_is_null() : void
+    {
+        $config = new Config( host: 'https://fake.host.com', token: 'abc' );
+        $http   = new HTTP( config: $config, client: $this->mockJsonClient(
+            status: 204,
+            body:   ''
+        ));
+
+        $response = $http->request( path: '/test', method: 'DELETE' );
+
+        $this->assertSame( 204, $response->status );
+        $this->assertNull( $response->body );
+    }
+
+    public function test_request_whitespace_only_json_body_is_null() : void
+    {
+        $config = new Config( host: 'https://fake.host.com', token: 'abc' );
+        $http   = new HTTP( config: $config, client: $this->mockJsonClient(
+            body: "  \n"
+        ));
+
+        $this->assertNull( $http->request( path: '/test' )->body );
+    }
+
+
+/* HELPERS
+----------------------------------------------------------------------------- */
 
     private function mockClient(
         int    $status      = 200,
@@ -877,5 +944,39 @@ class WisdmTest extends TestCase
             if( $hadEnv )    { $_ENV[ $name ]    = $envValue; }
             if( $hadServer ) { $_SERVER[ $name ] = $serverValue; }
         }
+    }
+
+    /**
+     * An HTTP object whose client throws $error for every request.
+     */
+    private function throwingHttp(
+        \Throwable $error,
+        bool $includePrevious = false
+    ) : HTTP
+    {
+        $client = $this->createStub( ClientInterface::class );
+        $client->method( 'request' )->willThrowException( $error );
+
+        $config = new Config(
+            host: 'https://fake.host.com',
+            token: 'abc',
+            includePrevious: $includePrevious
+        );
+
+        return new HTTP( config: $config, client: $client );
+    }
+
+    /**
+     * Another closure to notice: expectException() can't also inspect the
+     * exception it catches, and these tests need to check the message and
+     * the previous exception. This helper takes the call as a closure, runs
+     * it, and hands back the exception so the test can assert on it.
+     */
+    private function failureOf( callable $call ) : HttpException
+    {
+        try { $call(); }
+        catch( HttpException $e ) { return $e; }
+
+        $this->fail( 'Expected an HttpException.' );
     }
 }

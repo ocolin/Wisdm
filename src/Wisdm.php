@@ -181,7 +181,7 @@ class Wisdm
      * @param string $filePath Path to files for uploading.
      * @param array<string, mixed>|object $params HTTP POST body parameters.
      * @return Response Client A response object.
-     * @throws HttpException|GuzzleException
+     * @throws HttpException
      */
     public function upload(
         string $endpoint,
