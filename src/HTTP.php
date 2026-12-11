@@ -45,6 +45,11 @@ class HTTP
         ?ClientInterface $client = null
     )
     {
+        // $config->options is a caller-supplied pass-through (see Config), so
+        // PHPStan cannot prove it fits Guzzle 8's typed option shape. Guzzle
+        // validates the values itself when the client is built. The matching
+        // ignore is in phpstan.neon, not inline, because it only applies when
+        // Guzzle 8 is installed.
         $this->client = $client ?? new Client(
             array_merge(
                 $this->config->options,

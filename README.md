@@ -80,7 +80,7 @@ $wisdm = new Ocolin\Wisdm\Wisdm(
 
 ### Optional arguments
 
-The Config object accepts two optional arguments.
+The Config object accepts two optional arguments. The options are passed to Guzzle when the client is built. Guzzle 8 rejects malformed option values at that point, so an invalid option fails immediately with an exception instead of on the first request.
 
 | Argument         | Type  | Default | Description                                                  |
 |------------------|-------|---------|--------------------------------------------------------------|
@@ -319,6 +319,7 @@ $output = $wisdm->upload(
 
 - The file is always sent in a field named `file`, which is what every upload endpoint expects. Only one file can be sent per request.
 - `params` are the extra form fields. Each value must be a string, number or boolean. Anything else throws an `HttpException`.
+- A file that does not exist, is a directory, or cannot be read throws an `HttpException` before any request is sent.
 - The endpoints that take uploads are `/accounts/logo`, `/accounts/logo/installer`, `/networks/import-networks`, `/networks/import-isotropic` and `/map-data-sources/vector-geojson/csv`.
 
 ---
@@ -337,10 +338,13 @@ The suite names are case sensitive.
 ```
 
 - **Unit tests** need no setup. They load the fake values from `.env.example` and replace the HTTP client with a stub, so nothing touches the network.
-- **Integration tests** call a live service. Copy `.env.example` to `.env`, fill in real credentials, and run the Integration suite on its own. It overwrites the environment with the real values, so run it separately from the unit suite. The `getMany()` failure tests only connect to a closed port on 127.0.0.1.
+- **Integration tests** are in two groups. `LocalServerTest` starts a throwaway PHP server on 127.0.0.1 and needs no credentials, so it covers uploads and request building without touching WISDM. The other integration tests call the live WISDM API, so copy `.env.example` to `.env`, fill in real credentials, and run them separately from the unit suite, because they overwrite the environment with the real values.
+- The package supports Guzzle 7 and 8. To test the oldest versions it allows, run `composer update --prefer-lowest --prefer-stable` and then the suites, and `composer update` afterward to return to the latest.
 
 ---
 ## Upgrade notes
 
 - The token environment variable is `WISDM_API_TOKEN`. Earlier versions of this README listed `WISDM_API_KEY`, which the code does not read. If your environment still uses the old name, rename it.
 - `Config` gained an optional `$includePrevious` argument. Existing code is unaffected, since it defaults to `false`.
+- `Wisdm::getMany()` is new.
+- Guzzle 8 is now supported alongside Guzzle 7.
