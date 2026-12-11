@@ -60,8 +60,16 @@ readonly class Config
         // Callers may not set headers: the auth header is applied once in the
         // HTTP constructor, and a caller-supplied array would replace it.
         unset( $options['headers'] );
+
+        // connect_timeout is separate from timeout on purpose. timeout limits
+        // the whole request, so without a connect limit an unreachable host
+        // can hold a request for all 20 seconds, and getMany() takes about as
+        // long as its slowest request. 5 seconds is generous for a healthy
+        // link and still fails fast. Callers can raise or lower it, and 0
+        // restores Guzzle's wait-indefinitely behavior.
         $this->options = array_merge(
-            [ 'timeout' => 20, 'verify' => true ], $options
+            [ 'timeout' => 20, 'connect_timeout' => 5, 'verify' => true ],
+            $options
         );
 
         $this->includePrevious = $includePrevious;

@@ -16,6 +16,7 @@ use Ocolin\Wisdm\HTTP;
 use Ocolin\Wisdm\Response;
 use Ocolin\Wisdm\Wisdm;
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 
 class WisdmTest extends TestCase
@@ -796,6 +797,70 @@ class WisdmTest extends TestCase
         $this->assertNull( $http->request( path: '/test' )->body );
     }
 
+    /** @return array<string, array{int|null, string}> */
+    public static function kindProvider() : array
+    {
+        return [
+            'dns'             => [ 6,    'dns' ],
+            'connect'         => [ 7,    'connect' ],
+            'timeout'         => [ 28,   'timeout' ],
+            'tls'             => [ 60,   'tls' ],
+            'no reply'        => [ 52,   'no_reply' ],
+            'other errno'     => [ 99,   'unknown' ],
+            'no cURL context' => [ null, 'unknown' ],
+        ];
+    }
+
+    #[DataProvider( 'kindProvider' )]
+    public function test_transport_failure_kind( ?int $errno, string $kind ) : void
+    {
+        $http = $this->throwingHttp( $this->connectError( errno: $errno ));
+
+        $e = $this->failureOf( fn() => $http->request( path: '/test' ));
+
+        $this->assertSame( $kind, $e->kind );
+        $this->assertStringNotContainsString( 'fake.host.com', $e->getMessage() );
+    }
+
+    public function test_non_transport_failures_have_no_kind() : void
+    {
+        $config = new Config( host: 'https://fake.host.com', token: 'abc' );
+        $http   = new HTTP( config: $config, client: $this->mockClient() );
+
+        $e = $this->failureOf(
+            fn() => $http->request( path: '/test', method: 'PUT' )
+        );
+
+        $this->assertNull( $e->kind );
+    }
+
+    public function test_get_many_failure_carries_kind() : void
+    {
+        $http = $this->asyncHttp([
+            'bad' => Create::rejectionFor( $this->connectError( errno: 28 )),
+        ]);
+
+        $out = $http->getMany([ 'bad' => [ 'endpoint' => 'bad' ]]);
+
+        $this->assertSame( 'timeout', $this->asFailure( $out['bad'] )->kind );
+    }
+
+    public function test_config_sets_default_connect_timeout() : void
+    {
+        $config = new Config( host: 'https://custom.host.com', token: 'abc' );
+        $this->assertSame( 5, $config->options['connect_timeout'] );
+    }
+
+    public function test_config_caller_can_override_connect_timeout() : void
+    {
+        $config = new Config(
+            host: 'https://custom.host.com',
+            token: 'abc',
+            options: [ 'connect_timeout' => 1 ]
+        );
+        $this->assertSame( 1, $config->options['connect_timeout'] );
+    }
+
 
 /* HELPERS
 ----------------------------------------------------------------------------- */
@@ -868,12 +933,17 @@ class WisdmTest extends TestCase
         );
     }
 
-    private function connectError() : ConnectException
+    private function connectError( ?int $errno = null ) : ConnectException
     {
-        // The URL is deliberately in the message, the way Guzzle's own
-        // messages carry it, so the no-URL test has something to prove.
+        // Same shape as the real message: the cURL number comes first and the
+        // URL, with its coordinates, comes last. Without a number there is
+        // nothing for failureKind() to read, which is the 'unknown' case.
+        $prefix = $errno === null
+            ? 'Connection problem'
+            : "cURL error {$errno}: simulated failure";
+
         return new ConnectException(
-            'cURL error 28 for https://fake.host.com/x?lat=1&lng=2',
+            "{$prefix} for https://fake.host.com/x?lat=1&lng=2",
             new Request( 'GET', 'https://fake.host.com/x?lat=1&lng=2' )
         );
     }

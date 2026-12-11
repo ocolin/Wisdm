@@ -5,7 +5,6 @@ declare( strict_types = 1 );
 namespace Ocolin\Wisdm;
 
 use Ocolin\Wisdm\Exceptions\HttpException;
-use GuzzleHttp\Exception\GuzzleException;
 
 class Wisdm
 {
@@ -38,7 +37,7 @@ class Wisdm
      * @param array<string, string|int|float|bool>|object $query HTTP query
      *   or path parameters.
      * @return Response Client A response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function get( string $endpoint, array|object $query = [] ) : Response
     {
@@ -78,7 +77,7 @@ class Wisdm
      *   query or path parameters.
      * @param array<string, mixed>|object $body HTTP POST body parameters.
      * @return Response Client A response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function post(
         string $endpoint,
@@ -105,7 +104,7 @@ class Wisdm
      *    or path parameters.
      * @param array<string, mixed>|object $body HTTP POST body parameters.
      * @return Response Client A response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function patch(
         string $endpoint,
@@ -131,7 +130,7 @@ class Wisdm
      * @param array<string, string|int|float|bool>|object $query HTTP query
      *    or path parameters.
      * @return Response Client A response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function delete( string $endpoint, array|object $query = [] ) : Response
     {
@@ -154,7 +153,7 @@ class Wisdm
      *    or path parameters.
      * @param array<string, mixed>|object $body HTTP POST body parameters.
      * @return Response Client A response object.
-     * @throws GuzzleException|HttpException
+     * @throws HttpException
      */
     public function request(
         string $endpoint,
