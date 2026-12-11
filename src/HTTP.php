@@ -7,8 +7,13 @@ namespace Ocolin\Wisdm;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Promise\Utils;
+use InvalidArgumentException;
 use Ocolin\Wisdm\Exceptions\HttpException;
 use Psr\Http\Message\ResponseInterface;
+use Throwable;
 
 class HTTP
 {
@@ -52,6 +57,7 @@ class HTTP
                         'X-API-Key' => $this->config->token,
                         'User-Agent' => 'Ocolin Client 3.0'
                     ],
+
                 ]
             )
         );
@@ -65,7 +71,7 @@ class HTTP
     /**
      * @param string $path URI endpoint path.
      * @param string $method HTTP method.
-     * @param array<string, string|int|float|bool> $query HTTP query and path paremeters.
+     * @param array<string, string|int|float|bool> $query HTTP query and path parameters.
      * @param array<string, mixed> $body HTTP POST body parameters.
      * @return Response Client response object.
      * @throws GuzzleException|HttpException
@@ -73,8 +79,8 @@ class HTTP
     public function request(
         string $path,
         string $method = 'GET',
-         array $query = [],
-         array $body = [],
+        array $query = [],
+        array $body = [],
     ) : Response
     {
         $method = strtoupper( string: $method );
@@ -92,11 +98,96 @@ class HTTP
 
         return self::buildResponse(
             response: $this->client->request(
-                 method: $method,
-                    uri: $path,
+                method: $method,
+                uri: $path,
                 options: $options,
             )
         );
+    }
+
+
+
+/* MAKE SEVERAL GET REQUESTS AT ONCE
+----------------------------------------------------------------------------- */
+
+    /**
+     * Send several GET requests concurrently and report the outcome of each.
+     *
+     * Why this exists: a caller that needs many independent answers would
+     * otherwise wait for the sum of the calls. requestAsync() queues each
+     * request on Guzzle's shared cURL multi handle and settle()->wait() drives
+     * them together, so the total time is about that of the slowest request.
+     *
+     * Why it never throws for one request: a failed request must not hide the
+     * answers of the others. Every input key comes back holding either a
+     * Response or an HttpException, in the same order as the input.
+     *
+     * Two kinds of failure: an HttpException means the request never produced
+     * a usable reply (connection error, timeout, undecodable JSON). A Response
+     * can still carry a 404 or 500, so callers must check both.
+     *
+     * Why failure messages are written by hand: Guzzle's own messages include
+     * the full request URL, which carries customer coordinates, and exception
+     * messages end up in alert emails and logs. The original exception is only
+     * chained when Config::$includePrevious is on, because its message holds
+     * that URL.
+     *
+     * Timeouts: each request keeps the client's own limits, so the whole call
+     * takes about one timeout at most. There is no cap on how many run at once,
+     * so this is meant for a handful of requests, not hundreds.
+     *
+     * @param array<string|int, array{
+     *     endpoint: string,
+     *     query?: array<string, string|int|float|bool>
+     * }> $requests
+     * @return array<string|int, Response|HttpException> Same keys and order.
+     */
+    public function getMany( array $requests ) : array
+    {
+        $promises = [];
+
+        foreach( $requests as $key => $request )
+        {
+            $query = $request['query'] ?? [];
+            $path  = self::buildPath( path: $request['endpoint'], query: $query );
+
+            $options = [];
+            if( !empty( $query )) { $options['query'] = $query; }
+
+            // requestAsync() can throw before a promise exists (for example a
+            // URI Guzzle cannot parse). Turning that into a rejected promise
+            // sends it down the same path as a network failure.
+            try {
+                $promises[ $key ] = $this->client->requestAsync(
+                    method: 'GET',
+                    uri: $path,
+                    options: $options,
+                );
+            }
+            catch( InvalidArgumentException | GuzzleException $e ) {
+                $promises[ $key ] = Create::rejectionFor( $e );
+            }
+        }
+
+        /** @var array<string|int, array{state: string, value?: mixed, reason?: mixed}> $settled */
+        $settled = Utils::settle( $promises )->wait();
+
+        // Walk the caller's own keys, not $settled, so output order never
+        // depends on how settle() orders its results.
+        $outcomes = [];
+        foreach( array_keys( $requests ) as $key )
+        {
+            $result = $settled[ $key ];
+
+            $outcomes[ $key ] = $result['state'] === PromiseInterface::FULFILLED
+                ? self::tryBuildResponse( response: $result['value'] ?? null )
+                : self::buildFailure(
+                    reason:          $result['reason'] ?? null,
+                    includePrevious: $this->config->includePrevious
+                );
+        }
+
+        return $outcomes;
     }
 
 
@@ -114,37 +205,55 @@ class HTTP
     public function upload(
         string $path,
         string $filePath,
-         array $params = []
+        array $params = []
     ): Response
     {
-        $multi = [];
+        // Checked before fopen() because fopen() reports a missing file as a
+        // PHP warning as well as returning false, and a library should not
+        // emit warnings for something it already reports as an exception.
+        // is_file() also rejects directories, which fopen() can open on some
+        // platforms and then fail to read from. The false check below stays
+        // for the rare case where the file disappears after this check.
+        if( !is_file( $filePath ) || !is_readable( $filePath )) {
+            throw new HttpException( message: "Cannot open file: {$filePath}" );
+        }
+
         $resource = fopen( filename: $filePath, mode: 'r' );
         if( $resource === false ) {
             throw new HttpException( message: "Cannot open file: {$filePath}" );
         }
 
-        $multi[] = [
-            'name'     => 'file',
-            'contents' => $resource,
-            'filename' => basename( path: $filePath )
-        ];
-
-        foreach( $params as $name => $value )
+        // finally, not a plain fclose() after the request: a bad param throws
+        // before the request is sent, and Guzzle may already have closed the
+        // stream it wrapped around this resource, so the close is guarded.
+        try
         {
-            if( !is_scalar( $value)) {
-                throw new HttpException( message: "Invalid param value: {$name}" );
+            $multi = [[
+                'name'     => 'file',
+                'contents' => $resource,
+                'filename' => basename( path: $filePath )
+            ]];
+
+            foreach( $params as $name => $value )
+            {
+                if( !is_scalar( $value )) {
+                    throw new HttpException(
+                        message: "Invalid param value: {$name}"
+                    );
+                }
+                $multi[] = [ 'name' => $name, 'contents' => (string)$value ];
             }
-            $multi[] = [ 'name' => $name, 'contents' => (string)$value ];
-        }
 
-        $response =  self::buildResponse( $this->client->request(
-             method: 'POST',
+            return self::buildResponse( $this->client->request(
+                method: 'POST',
                 uri: $path,
-            options: [ 'multipart' => $multi ]
-        ));
-        fclose( $resource );
-
-        return $response;
+                options: [ 'multipart' => $multi ]
+            ));
+        }
+        finally
+        {
+            if( is_resource( $resource )) { fclose( $resource ); }
+        }
     }
 
 
@@ -157,7 +266,7 @@ class HTTP
      *
      * @param string $path HTTP URI path.
      * @param array<string, string|int|float|bool> $query HTTP query and path
-            parameters.
+     *  parameters.
      * @return string Interpolated URI path.
      */
     private static function buildPath( string $path, array &$query ): string
@@ -210,6 +319,57 @@ class HTTP
             headers:       $response->getHeaders(),
             contentType:   $contentType,
             body:          $body,
+        );
+    }
+
+
+
+/* TURN A SETTLED REPLY INTO A RESPONSE OR AN EXCEPTION
+----------------------------------------------------------------------------- */
+
+    /**
+     * @param mixed $response Value a fulfilled promise produced.
+     * @return Response|HttpException Never throws, so one bad body cannot end
+     *   the batch.
+     */
+    private static function tryBuildResponse( mixed $response ) : Response|HttpException
+    {
+        if( !$response instanceof ResponseInterface ) {
+            return new HttpException(
+                message: 'HTTP client returned an unexpected result.'
+            );
+        }
+
+        try { return self::buildResponse( response: $response ); }
+        catch( HttpException $e ) { return $e; }
+    }
+
+
+
+/* TURN A REJECTED PROMISE INTO AN EXCEPTION
+----------------------------------------------------------------------------- */
+
+    /**
+     * Static and given a plain bool, not the Config, so a test can call it
+     * with either setting without building a client.
+     *
+     * @param mixed $reason Why the promise was rejected, normally a Guzzle
+     *   exception.
+     * @param bool $includePrevious Chain the original exception. Its message
+     *   holds the full request URL, so this stays off unless Config allows it.
+     * @return HttpException Message names only the failure type, never the URL.
+     */
+    private static function buildFailure(
+        mixed $reason,
+        bool $includePrevious
+    ) : HttpException
+    {
+        $original = $reason instanceof Throwable ? $reason : null;
+        $kind     = $original !== null ? $original::class : 'unknown';
+
+        return new HttpException(
+            message: "HTTP request failed ({$kind}).",
+            previous: $includePrevious ? $original : null,
         );
     }
 }

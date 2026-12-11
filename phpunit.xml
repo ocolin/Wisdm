@@ -8,6 +8,7 @@
         displayDetailsOnTestsThatTriggerWarnings="true"
         displayDetailsOnTestsThatTriggerNotices="true"
         displayDetailsOnTestsThatTriggerDeprecations="true"
+        defaultTestSuite="Unit"
 >
     <testsuites>
         <testsuite name="Unit">

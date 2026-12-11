@@ -5,6 +5,9 @@ declare( strict_types = 1 );
 namespace Ocolin\Wisdm\Tests\Unit;
 
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response as GuzzleResponse;
 use Ocolin\Wisdm\Config;
 use Ocolin\Wisdm\Exceptions\ConfigException;
@@ -18,8 +21,8 @@ use PHPUnit\Framework\TestCase;
 class WisdmTest extends TestCase
 {
 
-/* CONFIG TESTS
------------------------------------------------------------------------------ */
+    /* CONFIG TESTS
+    ----------------------------------------------------------------------------- */
 
     public function test_config_uses_constructor_host() : void
     {
@@ -42,25 +45,25 @@ class WisdmTest extends TestCase
     public function test_config_falls_back_to_env_token() : void
     {
         $config = new Config( host: 'https://custom.host.com' );
-        $this->assertSame( getenv( 'WISDM_API_KEY' ), $config->token );
+        $this->assertSame( getenv( 'WISDM_API_TOKEN' ), $config->token );
     }
 
     public function test_config_throws_when_host_missing() : void
     {
-        unset( $_ENV['WISDM_API_HOST']);
-        $this->expectException( ConfigException::class );
-        $this->expectExceptionMessage( 'Hostname is not set.' );
-        new Config( host: null, token: 'abc' );
-        $_ENV['WISDM_API_HOST'] = 'https://wisdm.wirelesscoverage.com/api';
+        $this->withoutEnv( 'WISDM_API_HOST', function() {
+            $this->expectException( ConfigException::class );
+            $this->expectExceptionMessage( 'Hostname is not set.' );
+            new Config( host: null, token: 'abc' );
+        });
     }
 
     public function test_config_throws_when_token_missing() : void
     {
-        unset( $_ENV['WISDM_API_KEY']);
-        $this->expectException( ConfigException::class );
-        $this->expectExceptionMessage( 'Token is not set.' );
-        new Config( host: 'https://custom.host.com', token: null );
-        $_ENV['WISDM_API_KEY'] = 'ABCDEFG';
+        $this->withoutEnv( 'WISDM_API_TOKEN', function() {
+            $this->expectException( ConfigException::class );
+            $this->expectExceptionMessage( 'Token is not set.' );
+            new Config( host: 'https://custom.host.com', token: null );
+        });
     }
 
     public function test_config_sets_default_timeout() : void
@@ -95,9 +98,25 @@ class WisdmTest extends TestCase
         $this->assertArrayNotHasKey( 'headers', $config->options );
     }
 
+    public function test_config_include_previous_defaults_to_false() : void
+    {
+        $config = new Config( host: 'https://custom.host.com', token: 'abc' );
+        $this->assertFalse( $config->includePrevious );
+    }
 
-/* RESPONSE TESTS
------------------------------------------------------------------------------ */
+    public function test_config_include_previous_honors_constructor() : void
+    {
+        $config = new Config(
+            host: 'https://custom.host.com',
+            token: 'abc',
+            includePrevious: true
+        );
+        $this->assertTrue( $config->includePrevious );
+    }
+
+
+    /* RESPONSE TESTS
+    ----------------------------------------------------------------------------- */
 
     public function test_response_holds_status_code() : void
     {
@@ -111,7 +130,6 @@ class WisdmTest extends TestCase
         $this->assertSame( 200, $response->status );
     }
 
-    /*
     public function test_response_holds_content_type() : void
     {
         $response = new Response(
@@ -123,7 +141,6 @@ class WisdmTest extends TestCase
         );
         $this->assertSame( 'text/csv', $response->contentType );
     }
-    */
 
     public function test_response_holds_raw_body_for_non_json() : void
     {
@@ -138,8 +155,8 @@ class WisdmTest extends TestCase
     }
 
 
-/* HTTP REQUEST TESTS
------------------------------------------------------------------------------ */
+    /* HTTP REQUEST TESTS
+    ----------------------------------------------------------------------------- */
 
     public function test_request_throws_on_invalid_method() : void
     {
@@ -278,10 +295,228 @@ class WisdmTest extends TestCase
     }
 
 
-/* UPLOAD TESTS
------------------------------------------------------------------------------ */
+    /* GET MANY TESTS
+    ----------------------------------------------------------------------------- */
 
-    /*
+    public function test_get_many_returns_response_for_each_key() : void
+    {
+        $http = $this->asyncHttp([
+            'a' => Create::promiseFor( $this->jsonReply( '{"id":1}' )),
+            'b' => Create::promiseFor( $this->jsonReply( '{"id":2}' )),
+        ]);
+
+        $out = $http->getMany([
+            'a' => [ 'endpoint' => 'a' ],
+            'b' => [ 'endpoint' => 'b' ],
+        ]);
+
+        $this->assertSame( 1, $this->asResponse( $out['a'] )->body->id );
+        $this->assertSame( 2, $this->asResponse( $out['b'] )->body->id );
+    }
+
+    public function test_get_many_keeps_string_and_int_keys_in_input_order() : void
+    {
+        $http = $this->asyncHttp([
+            'x' => Create::promiseFor( $this->jsonReply() ),
+            '7' => Create::promiseFor( $this->jsonReply() ),
+            'a' => Create::promiseFor( $this->jsonReply() ),
+        ]);
+
+        $out = $http->getMany([
+            'x' => [ 'endpoint' => 'x' ],
+            7   => [ 'endpoint' => '7' ],
+            'a' => [ 'endpoint' => 'a' ],
+        ]);
+
+        $this->assertSame( ['x', 7, 'a'], array_keys( $out ));
+    }
+
+    public function test_get_many_one_failure_does_not_hide_the_others() : void
+    {
+        $http = $this->asyncHttp([
+            'ok'  => Create::promiseFor( $this->jsonReply( '{"id":1}' )),
+            'bad' => Create::rejectionFor( $this->connectError() ),
+        ]);
+
+        $out = $http->getMany([
+            'ok'  => [ 'endpoint' => 'ok' ],
+            'bad' => [ 'endpoint' => 'bad' ],
+        ]);
+
+        $this->assertInstanceOf( Response::class, $out['ok'] );
+        $this->assertInstanceOf( HttpException::class, $out['bad'] );
+    }
+
+    public function test_get_many_bad_json_fails_only_that_key() : void
+    {
+        $http = $this->asyncHttp([
+            'ok'  => Create::promiseFor( $this->jsonReply( '{"id":1}' )),
+            'bad' => Create::promiseFor( $this->jsonReply( 'not json {' )),
+        ]);
+
+        $out = $http->getMany([
+            'ok'  => [ 'endpoint' => 'ok' ],
+            'bad' => [ 'endpoint' => 'bad' ],
+        ]);
+
+        $this->assertInstanceOf( Response::class, $out['ok'] );
+        $this->assertInstanceOf( HttpException::class, $out['bad'] );
+    }
+
+    public function test_get_many_error_status_is_still_a_response() : void
+    {
+        $http = $this->asyncHttp([
+            'a' => Create::promiseFor(
+                $this->jsonReply( '{"error":"not_found"}', 404 )
+            ),
+        ]);
+
+        $out      = $http->getMany([ 'a' => [ 'endpoint' => 'a' ]]);
+        $response = $this->asResponse( $out['a'] );
+
+        $this->assertSame( 404, $response->status );
+        $this->assertSame( 'not_found', $response->body->error );
+    }
+
+    public function test_get_many_substitutes_path_tokens() : void
+    {
+        // The map is keyed by the final path, so this only resolves if the
+        // {id} token was replaced before the request was queued.
+        $http = $this->asyncHttp([
+            'antennas/42' => Create::promiseFor( $this->jsonReply( '{"id":42}' )),
+        ]);
+
+        $out = $http->getMany([
+            'a' => [ 'endpoint' => '/antennas/{id}', 'query' => [ 'id' => 42 ]],
+        ]);
+
+        $this->assertSame( 42, $this->asResponse( $out['a'] )->body->id );
+    }
+
+    public function test_get_many_sends_get_with_remaining_query_params() : void
+    {
+        $captured = [];
+        $client   = $this->createMock( ClientInterface::class );
+        $client->expects( $this->once() )
+            ->method( 'requestAsync' )
+            ->willReturnCallback(
+                function( string $method, $uri, array $options = [] ) use ( &$captured ) {
+                    $captured = [
+                        'method'  => $method,
+                        'uri'     => $uri,
+                        'options' => $options,
+                    ];
+                    return Create::promiseFor( $this->jsonReply() );
+                }
+            );
+
+        $config = new Config( host: 'https://fake.host.com', token: 'abc' );
+        $http   = new HTTP( config: $config, client: $client );
+        $http->getMany([
+            'a' => [
+                'endpoint' => '/antennas/{id}',
+                'query'    => [ 'id' => 42, 'page' => 2 ],
+            ],
+        ]);
+
+        $this->assertSame( 'GET', $captured['method'] );
+        $this->assertSame( 'antennas/42', $captured['uri'] );
+        $this->assertSame( [ 'page' => 2 ], $captured['options']['query'] );
+    }
+
+    public function test_get_many_with_no_requests_returns_empty_array() : void
+    {
+        $http = $this->asyncHttp( [] );
+        $this->assertSame( [], $http->getMany( [] ));
+    }
+
+    public function test_get_many_sync_throw_becomes_that_keys_failure() : void
+    {
+        $http = $this->asyncHttp([
+            'ok'  => Create::promiseFor( $this->jsonReply() ),
+            'bad' => new \InvalidArgumentException( 'Unable to parse URI' ),
+        ]);
+
+        $out = $http->getMany([
+            'ok'  => [ 'endpoint' => 'ok' ],
+            'bad' => [ 'endpoint' => 'bad' ],
+        ]);
+
+        $this->assertInstanceOf( Response::class, $out['ok'] );
+        $this->assertInstanceOf( HttpException::class, $out['bad'] );
+    }
+
+    public function test_get_many_failure_message_has_no_url() : void
+    {
+        $http = $this->asyncHttp([
+            'bad' => Create::rejectionFor( $this->connectError() ),
+        ]);
+
+        $out     = $http->getMany([ 'bad' => [ 'endpoint' => 'bad' ]]);
+        $message = $this->asFailure( $out['bad'] )->getMessage();
+
+        $this->assertStringNotContainsString( 'lat=', $message );
+        $this->assertStringNotContainsString( 'fake.host.com', $message );
+    }
+
+    public function test_get_many_default_does_not_chain_previous() : void
+    {
+        $http = $this->asyncHttp([
+            'bad' => Create::rejectionFor( $this->connectError() ),
+        ]);
+
+        $out = $http->getMany([ 'bad' => [ 'endpoint' => 'bad' ]]);
+
+        $this->assertNull( $this->asFailure( $out['bad'] )->getPrevious() );
+    }
+
+    public function test_get_many_include_previous_chains_original() : void
+    {
+        $http = $this->asyncHttp(
+            outcomes:        [ 'bad' => Create::rejectionFor( $this->connectError() ) ],
+            includePrevious: true
+        );
+
+        $out = $http->getMany([ 'bad' => [ 'endpoint' => 'bad' ]]);
+
+        $this->assertInstanceOf(
+            ConnectException::class,
+            $this->asFailure( $out['bad'] )->getPrevious()
+        );
+    }
+
+    public function test_get_many_non_exception_rejection_reports_unknown() : void
+    {
+        $http = $this->asyncHttp([
+            'bad' => Create::rejectionFor( 'boom' ),
+        ]);
+
+        $out = $http->getMany([ 'bad' => [ 'endpoint' => 'bad' ]]);
+
+        $this->assertSame(
+            'HTTP request failed (unknown).',
+            $this->asFailure( $out['bad'] )->getMessage()
+        );
+    }
+
+    public function test_get_many_fulfilled_non_response_is_a_failure() : void
+    {
+        $http = $this->asyncHttp([
+            'bad' => Create::promiseFor( 'not a response' ),
+        ]);
+
+        $out = $http->getMany([ 'bad' => [ 'endpoint' => 'bad' ]]);
+
+        $this->assertSame(
+            'HTTP client returned an unexpected result.',
+            $this->asFailure( $out['bad'] )->getMessage()
+        );
+    }
+
+
+    /* UPLOAD TESTS
+    ----------------------------------------------------------------------------- */
+
     public function test_upload_throws_on_unreadable_file() : void
     {
         $config = new Config( host: 'https://fake.host.com', token: 'abc' );
@@ -291,7 +526,6 @@ class WisdmTest extends TestCase
         $this->expectExceptionMessage( 'Cannot open file' );
         $http->upload( path: '/accounts/logo', filePath: '/nonexistent/file.csv' );
     }
-    */
 
     public function test_upload_throws_on_non_scalar_param() : void
     {
@@ -362,14 +596,22 @@ class WisdmTest extends TestCase
         $this->assertContains( 'colour', $names );
     }
 
+    public function test_upload_throws_when_path_is_a_directory() : void
+    {
+        $config = new Config( host: 'https://fake.host.com', token: 'abc' );
+        $http   = new HTTP( config: $config, client: $this->mockClient() );
+
+        $this->expectException( HttpException::class );
+        $this->expectExceptionMessage( 'Cannot open file' );
+        $http->upload( path: '/accounts/logo', filePath: sys_get_temp_dir() );
+    }
+
 
 /* WISDM WRAPPER TESTS
 ----------------------------------------------------------------------------- */
 
     public function test_wisdm_get_calls_http_request_with_get_method() : void
     {
-        $_ENV['WISDM_API_HOST'] = 'https://fake.host';
-        $_ENV['WISDM_API_KEY'] = 'abc';
         $http = $this->createMock( HTTP::class );
         $http->expects( $this->once() )
             ->method( 'request' )
@@ -469,9 +711,27 @@ class WisdmTest extends TestCase
         $wisdm->request( '/test', 'DELETE' );
     }
 
+    public function test_wisdm_get_many_passes_requests_to_http() : void
+    {
+        $requests = [
+            'a' => [ 'endpoint' => '/antennas/{id}', 'query' => [ 'id' => 1 ]],
+            'b' => [ 'endpoint' => '/sites' ],
+        ];
+        $result = [ 'a' => $this->fakeResponse(), 'b' => $this->fakeResponse() ];
 
-/* HELPERS
------------------------------------------------------------------------------ */
+        $http = $this->createMock( HTTP::class );
+        $http->expects( $this->once() )
+            ->method( 'getMany' )
+            ->with( requests: $requests )
+            ->willReturn( $result );
+
+        $wisdm = new Wisdm( http: $http );
+        $this->assertSame( $result, $wisdm->getMany( $requests ));
+    }
+
+
+    /* HELPERS
+    ----------------------------------------------------------------------------- */
 
     private function mockClient(
         int    $status      = 200,
@@ -498,6 +758,80 @@ class WisdmTest extends TestCase
         );
     }
 
+    /**
+     * Builds an HTTP object whose requestAsync() answers from a map keyed by
+     * request path. An exception in the map is thrown instead of returned.
+     *
+     * This is the closure worth noticing: the stub's answer depends on the
+     * arguments it receives, which a fixed willReturn() cannot express, so
+     * willReturnCallback() takes a closure that looks the path up.
+     *
+     * @param array<string, mixed> $outcomes
+     */
+    private function asyncHttp(
+        array $outcomes,
+        bool $includePrevious = false
+    ) : HTTP
+    {
+        $client = $this->createStub( ClientInterface::class );
+        $client->method( 'requestAsync' )->willReturnCallback(
+            function( string $method, $uri, array $options = [] ) use ( $outcomes ) {
+                $outcome = $outcomes[ $uri ];
+                if( $outcome instanceof \Throwable ) { throw $outcome; }
+                return $outcome;
+            }
+        );
+
+        $config = new Config(
+            host: 'https://fake.host.com',
+            token: 'abc',
+            includePrevious: $includePrevious
+        );
+
+        return new HTTP( config: $config, client: $client );
+    }
+
+    private function jsonReply(
+        string $body   = '{}',
+        int $status = 200
+    ) : GuzzleResponse
+    {
+        return new GuzzleResponse(
+            $status, ['Content-Type' => 'application/json'], $body
+        );
+    }
+
+    private function connectError() : ConnectException
+    {
+        // The URL is deliberately in the message, the way Guzzle's own
+        // messages carry it, so the no-URL test has something to prove.
+        return new ConnectException(
+            'cURL error 28 for https://fake.host.com/x?lat=1&lng=2',
+            new Request( 'GET', 'https://fake.host.com/x?lat=1&lng=2' )
+        );
+    }
+
+    /**
+     * getMany() results are Response|HttpException. These two narrow the type
+     * so PHPStan allows method calls, and fail with a readable message when a
+     * test gets the other kind.
+     */
+    private function asResponse( Response|HttpException $outcome ) : Response
+    {
+        if( !$outcome instanceof Response ) {
+            $this->fail( 'Expected a Response, got: ' . $outcome->getMessage() );
+        }
+        return $outcome;
+    }
+
+    private function asFailure( Response|HttpException $outcome ) : HttpException
+    {
+        if( !$outcome instanceof HttpException ) {
+            $this->fail( 'Expected an HttpException, got a Response.' );
+        }
+        return $outcome;
+    }
+
     private function fakeResponse() : Response
     {
         return new Response(
@@ -514,5 +848,34 @@ class WisdmTest extends TestCase
         $path = tempnam( sys_get_temp_dir(), 'wisdm_test_' );
         file_put_contents( $path, 'test,data' );
         return $path;
+    }
+
+        /**
+         * Runs $test with one environment variable removed everywhere ENV might
+         * read it, then restores exactly what was there, including the case where
+         * it was absent from one of the three places.
+         *
+         * Closure worth noticing: the helper owns the setup and teardown, and the
+         * closure is the part that differs per test. Doing the restore in a
+         * finally here means no test can forget it or skip it by throwing.
+         */
+    private function withoutEnv( string $name, callable $test ) : void
+    {
+        $getenv      = getenv( $name );
+        $hadEnv      = array_key_exists( $name, $_ENV );
+        $hadServer   = array_key_exists( $name, $_SERVER );
+        $envValue    = $_ENV[ $name ]    ?? null;
+        $serverValue = $_SERVER[ $name ] ?? null;
+
+        putenv( $name );
+        unset( $_ENV[ $name ], $_SERVER[ $name ] );
+
+        try { $test(); }
+        finally
+        {
+            if( $getenv !== false ) { putenv( "{$name}={$getenv}" ); }
+            if( $hadEnv )    { $_ENV[ $name ]    = $envValue; }
+            if( $hadServer ) { $_SERVER[ $name ] = $serverValue; }
+        }
     }
 }
