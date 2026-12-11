@@ -48,6 +48,12 @@ class GetManyTest extends TestCase
         $this->assertInstanceOf( HttpException::class, $out['a'] );
         $this->assertNull( $out['a']->getPrevious() );
         $this->assertStringNotContainsString( '127.0.0.1', $out['a']->getMessage() );
+
+        // Real Guzzle, real refused connection. This is the check that
+        // failureKind() still understands the message Guzzle produces, since
+        // the unit tests build their own messages and could not notice a
+        // format change.
+        $this->assertContains( $out['a']->kind, [ 'connect', 'timeout' ] );
     }
 
     public function test_get_many_transport_failure_chains_original_when_enabled() : void

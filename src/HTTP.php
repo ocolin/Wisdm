@@ -4,16 +4,19 @@ declare( strict_types = 1 );
 
 namespace Ocolin\Wisdm;
 
+use Throwable;
 use GuzzleHttp\Client;
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\Promise\Create;
-use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Promise\Utils;
 use InvalidArgumentException;
-use Ocolin\Wisdm\Exceptions\HttpException;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\ClientInterface;
 use Psr\Http\Message\ResponseInterface;
-use Throwable;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Exception\GuzzleException;
+use Ocolin\Wisdm\Exceptions\HttpException;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+
 
 class HTTP
 {
@@ -417,11 +420,53 @@ class HTTP
     ) : HttpException
     {
         $original = $reason instanceof Throwable ? $reason : null;
-        $kind     = $original !== null ? $original::class : 'unknown';
+        $class    = $original !== null ? $original::class : 'unknown';
+        $kind     = self::failureKind( original: $original );
+
+        // Only the fixed words from failureKind() are added to the message,
+        // never text from cURL, because cURL's own text can carry the host.
+        $detail = $kind === 'unknown' ? '' : ", {$kind}";
 
         return new HttpException(
-            message: "HTTP request failed ({$kind}).",
+            message: "HTTP request failed ({$class}{$detail}).",
+            kind: $kind,
             previous: $includePrevious ? $original : null,
         );
+    }
+
+    /**
+     * Names why a request failed using only the cURL error number. A timeout,
+     * a refused connection and a DNS failure are all a ConnectException, so
+     * the class name alone cannot tell them apart in a log or an alert.
+     *
+     * The number is read from the start of Guzzle's message ("cURL error 7:
+     * ..."). Guzzle 7 also offered it through getHandlerContext(), but
+     * Guzzle 8.7 removed that method, and the message format is the one
+     * thing both versions share. Only the digits are taken. The rest of the
+     * message ends with the full request URL, so it is never copied anywhere.
+     * If a handler other than cURL is in use, or Guzzle changes the format,
+     * the result is 'unknown', never an error.
+     *
+     * Codes are libcurl's CURLE_* values as literals: 6 host not resolved,
+     * 7 could not connect, 28 timed out, 35/51/58/59/60 TLS problems, 52
+     * empty reply.
+     */
+    private static function failureKind( ?Throwable $original ) : string
+    {
+        if( $original === null ) { return 'unknown'; }
+
+        $matched = preg_match(
+            '/^cURL error (\d+)/', $original->getMessage(), $found
+        );
+        if( $matched !== 1 ) { return 'unknown'; }
+
+        return match( (int)$found[1] ) {
+            6                  => 'dns',
+            7                  => 'connect',
+            28                 => 'timeout',
+            35, 51, 58, 59, 60 => 'tls',
+            52                 => 'no_reply',
+            default            => 'unknown',
+        };
     }
 }

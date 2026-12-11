@@ -90,11 +90,18 @@ The Config object accepts two optional arguments.
 
 Guzzle options override these defaults:
 
-| Option  | Default |
-|---------|---------|
-| timeout | 20      |
-| verify  | true    |
+Guzzle options override these defaults:
 
+| Option          | Default | Meaning                                              |
+|-----------------|---------|------------------------------------------------------|
+| timeout         | 20      | seconds allowed for the whole request                |
+| connect_timeout | 5       | seconds allowed to establish the connection          |
+| verify          | true    | verify the server's TLS certificate                  |
+
+`connect_timeout` keeps an unreachable host from using up the whole `timeout`, which matters most for `getMany()`, where the total time is about that of the slowest request. Set it lower on a fast network, or to `0` to wait indefinitely:
+
+    new Ocolin\Wisdm\Config( options: [ 'timeout' => 20, 'connect_timeout' => 3 ] )
+---
 ```php
 // Manual variables for demonstration
 $_ENV['WISDM_API_HOST']  = 'https://wisdm.wirelesscoverage.com/api';
@@ -171,13 +178,26 @@ Exceptions are thrown for problems before or beneath HTTP:
 | `ConfigException` | Host or token is missing from both the constructor and the environment                                                                                    |
 | `HttpException`   | Invalid HTTP method, unreadable upload file, non-scalar upload field, undecodable JSON, or any transport failure (timeout, refused connection) on any method |
 
-Guzzle exceptions are never thrown directly. They are always turned into an `HttpException`.
+Request methods never throw Guzzle exceptions. Every transport failure becomes an `HttpException`. The one place an unwrapped error can surface is construction: Guzzle 8 validates `options` when the client is built, so a malformed option throws from the `Wisdm` constructor, before any request.
 
 `getMany()` is the one exception to throwing: it returns the `HttpException` for a failed request under that request's key instead of throwing it. See [GET MANY](#get-many).
 
 ### Why failure messages are short
 
-Guzzle's own exception messages contain the full request URL. For queries that carry customer coordinates, that would put them into logs and alert emails. The `HttpException` message therefore names only the failure type, for example `HTTP request failed (GuzzleHttp\Exception\ConnectException).`
+Guzzle's own exception messages contain the full request URL. For queries that carry customer coordinates, that would put them into logs and alert emails. The `HttpException` message therefore names only the failure type, for example `HTTP request failed (GuzzleHttp\Exception\ConnectException, timeout).`
+
+For transport failures, `$e->kind` says why, using a fixed vocabulary:
+
+| `kind`     | Meaning                                              |
+|------------|------------------------------------------------------|
+| `dns`      | the host name could not be resolved                  |
+| `connect`  | the connection could not be made (refused, unreachable) |
+| `timeout`  | a connect or total timeout                           |
+| `tls`      | a TLS or certificate problem                         |
+| `no_reply` | the server closed the connection without replying    |
+| `unknown`  | anything else, or no cURL detail available           |
+
+`kind` is `null` on an `HttpException` that is not a transport failure, such as an invalid method or undecodable JSON.
 
 To get the original Guzzle exception while debugging, turn on `includePrevious` and read it with `getPrevious()`:
 
@@ -216,7 +236,7 @@ Get a resource from the API.
 
 ```php
 $output = $wisdm->get(
-    endpoint: '/availability/{id}/check', query: [ 'id' => 1234 ]
+    endpoint: '/antennas/{id}', query: [ 'id' => 12 ]
 );
 ```
 
@@ -303,9 +323,9 @@ In case changes are made to the API, a generic request function is available. Th
 
 ```php
 $output = $wisdm->request(
-     endpoint: '/availability/{id}/check',
+     endpoint: '/antennas/{id}',
        method: 'GET',
-        query: [ 'id' => 1234 ]
+        query: [ 'id' => 12 ]
 );
 ```
 
@@ -350,6 +370,11 @@ The suite names are case sensitive.
 
 ---
 ## Upgrade notes
+
+### 4.1.0
+
+- `HttpException` has a new `kind` property for transport failures: `dns`, `connect`, `timeout`, `tls`, `no_reply` or `unknown`. It is `null` for every other `HttpException`. The constructor's unused `$code` argument was replaced by `$kind`, so `new HttpException( message: ..., previous: ... )` works as before.
+- A default `connect_timeout` of 5 seconds is now applied. Connections that took longer than 5 seconds to establish used to succeed within the 20 second `timeout` and now fail. To restore the old behavior, pass `options: [ 'connect_timeout' => 0 ]`.
 
 ### 4.0.0
 
