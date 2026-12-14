@@ -63,7 +63,7 @@ The token is sent on every request in the `X-API-Key` header. This is set once w
 
 ```php
 // Manual variables for demonstration
-$_ENV['WISDM_API_HOST']  = 'https://wisdm.wirelesscoverage.com/api';
+$_ENV['WISDM_API_HOST']  = 'https://us.wisdm.ai/api';
 $_ENV['WISDM_API_TOKEN'] = 'abcdefg';
 $wisdm = new Ocolin\Wisdm\Wisdm();
 ```
@@ -73,7 +73,7 @@ $wisdm = new Ocolin\Wisdm\Wisdm();
 ```php
 $wisdm = new Ocolin\Wisdm\Wisdm(
     config: new Ocolin\Wisdm\Config(
-         host: 'https://wisdm.wirelesscoverage.com/api',
+         host: 'https://us.wisdm.ai/api',
         token: 'abcdefg'
     )
 );
@@ -104,7 +104,7 @@ Guzzle options override these defaults:
 ---
 ```php
 // Manual variables for demonstration
-$_ENV['WISDM_API_HOST']  = 'https://wisdm.wirelesscoverage.com/api';
+$_ENV['WISDM_API_HOST']  = 'https://us.wisdm.api/api';
 $_ENV['WISDM_API_TOKEN'] = 'abcdefg';
 $wisdm = new Ocolin\Wisdm\Wisdm(
     config: new Ocolin\Wisdm\Config( options: [ 'timeout' => 60 ] )
@@ -119,10 +119,10 @@ A `headers` entry in `$options` is silently dropped. The authentication header i
 
 ### Choosing the host
 
-The base URL shown in WISDM's own help documentation (the regional `{region}.wisdm.ai` form) does not currently work, and WISDM support confirmed it was not yet ready. Use this base URL instead:
+The base URL shown in WISDM's should be in the format of `{region}.wisdm.ai`. With region replacing your country or region. For example:
 
 ```
-https://wisdm.wirelesscoverage.com/api
+https://us.wisdm.ai/api
 ```
 
 ---
